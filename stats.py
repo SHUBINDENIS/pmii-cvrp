@@ -1,11 +1,26 @@
-import csv,json,statistics as st
-rows=list(csv.DictReader(open('results.csv')))
-for stage in ('100','1000','4000'):
- a=[r for r in rows if r['stage']==stage]
- def stats(a):
-  if a: print(len(a),round(st.mean(float(r['gap']) for r in a),3),round(st.mean(float(r['seconds']) for r in a),3),sum(float(r['gap'])==0 for r in a))
- stats(a)
-for g in 'EFMP': stats([r for r in a if r['name'][0]==g])
-for l,h in [(0,49),(50,99),(100,200)]: stats([r for r in a if l<=int(r['clients'])<=h])
-for r in sorted(a,key=lambda r:-float(r['gap']))[:5]:print(list(r.values())[:-1])
-print([(r['name'],r['stage']) for r in rows if len(json.loads(r['routes']))!=int(r['k']) or float(r['gap'])<0])
+"""Сводные таблицы: число задач, средний gap %, среднее время с, число совпадений с эталоном."""
+import csv, statistics as st
+from solve import CHECKPOINTS
+
+rows = list(csv.DictReader(open('results.csv')))
+
+
+def show(label, a):
+    if a:
+        print(f"{label:<10} {len(a):>3} {st.mean(float(r['gap']) for r in a):7.2f} %"
+              f" {st.mean(float(r['seconds']) for r in a):7.2f} с {sum(float(r['gap']) == 0 for r in a):>4}")
+
+
+print('итерации')
+for c in CHECKPOINTS:
+    show(str(c), [r for r in rows if int(r['iterations']) == c])
+last = [r for r in rows if int(r['iterations']) == CHECKPOINTS[-1]]
+print('серии')
+for g in 'EFMP':
+    show(g, [r for r in last if r['name'][0] == g])
+print('клиентов')
+for lo, hi in [(0, 49), (50, 99), (100, 200)]:
+    show(f'{lo}-{hi}', [r for r in last if lo <= int(r['clients']) <= hi])
+print('худшие')
+for r in sorted(last, key=lambda r: -float(r['gap']))[:5]:
+    print(r['name'], r['clients'], r['cost'], r['reference'], r['gap'], r['seconds'])

@@ -1,45 +1,46 @@
+"""Решает все задачи из data/ своим ILS (ils.py) и пишет results.csv.
+
+Для каждой задачи один запуск ILS с seed 42. В контрольных точках CHECKPOINTS
+записываем лучшее допустимое решение на этот момент и время с начала запуска.
+Задачи решаются параллельно в нескольких процессах; время каждой задачи своё.
+Запуск только части задач: python solve.py E-n22 M-n200
+"""
+import os
+os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')  # иначе numpy в каждом процессе занимает много памяти
+import csv, json, sys, time
 from pathlib import Path
-import pyvrp as p, vrplib, numpy as np, time, json, csv
+from concurrent.futures import ProcessPoolExecutor
+import numpy as np, vrplib
+from ils import Instance, ils
 
-def run(file):
-    name=file.stem
-    k=int(name.split('-k')[1])
-    raw=vrplib.read_instance(file)
-    mat=np.floor(raw['edge_weight']+0.5).astype(int)
-    d=p.read(file,round_func=lambda x:np.floor(x+0.5).astype(int))
-    d=d.replace(vehicle_types=[d.vehicle_type(0).replace(num_available=k)])
-    best=float('inf')
-    start=time.perf_counter()
-    for j,budget in enumerate([100,1000,4000]):
-        result=p.solve(d,p.stop.MaxIterations(budget),seed=42+j,collect_stats=False)
-        if result.is_feasible() and result.cost()<best:
-            paths=[[a.idx+1 for a in route if a.is_client()] for route in result.best.routes()]
-            assert sorted(sum(paths,[]))==list(range(1,raw['dimension']))
-            assert len(paths)<=k and all(raw['demand'][r].sum()<=raw['capacity'] for r in paths)
-            cost=sum(int(mat[i,h]) for r in paths for i,h in zip([0]+r,r+[0]))
-            assert cost==result.cost()
-            while len(paths)<k:
-                delta,m,h=min((int(mat[u,0]+mat[0,v]-mat[u,v]),m,h)
-                              for m,t in enumerate(paths)
-                              for h,(u,v) in enumerate(zip(t,t[1:]),1))
-                t=paths.pop(m)
-                paths.extend([t[:h],t[h:]])
-                cost+=delta
-            if cost<best:
-                best=cost
-                routes=paths
-        elapsed=time.perf_counter()-start
-        ref=int(file.with_suffix('.sol').read_text().split()[-1])
-        yield [name,len(mat)-1,k,budget,ref,best,round(100*(best/ref-1),5),round(elapsed,5),json.dumps(routes if best<float('inf') else [])]
+CHECKPOINTS = (500, 2000, 10000)
+SEED = 42
+WORKERS = 6  # сколько задач решается одновременно
 
-if __name__=='__main__':
-    with open('results.csv','w',newline='') as out:
-        w=csv.writer(out)
-        w.writerow('name clients k stage reference cost gap seconds routes'.split())
-        for f in sorted(Path('data').glob('*.vrp')):
-            try:
-                w.writerows(run(f))
-                out.flush()
-            except Exception:
-                import traceback
-                traceback.print_exc()
+
+def run(path, checkpoints=CHECKPOINTS, seed=SEED):
+    file = Path(path)
+    raw = vrplib.read_instance(file)
+    dist = np.floor(raw['edge_weight'] + 0.5).astype(int)  # каждое ребро округляем до целого
+    k = int(file.stem.split('-k')[1])
+    ref = int(file.with_suffix('.sol').read_text().split()[-1])  # эталон: только для оценки
+    start = time.perf_counter()
+    inst = Instance(dist, raw['demand'], raw['capacity'], k)
+    rows = []
+    for it, cost, routes in ils(inst, checkpoints, seed):
+        rows.append([file.stem, inst.n - 1, k, it, ref, cost, round(100 * (cost / ref - 1), 5),
+                     round(time.perf_counter() - start, 3), json.dumps(routes)])
+    return rows
+
+
+if __name__ == '__main__':
+    files = sorted(str(f) for f in Path('data').glob('*.vrp'))
+    if len(sys.argv) > 1:
+        files = [f for f in files if any(a in f for a in sys.argv[1:])]
+    with open('results.csv', 'w', newline='') as out, ProcessPoolExecutor(WORKERS) as pool:
+        w = csv.writer(out)
+        w.writerow('name clients k iterations reference cost gap seconds routes'.split())
+        for rows in pool.map(run, files):
+            w.writerows(rows)
+            out.flush()
+            print(*rows[-1][:8], flush=True)
